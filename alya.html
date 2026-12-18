@@ -1,0 +1,1280 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#000000" />
+<title>Buket Bunga untuk Alya</title>
+<style>
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    background: #000;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    background: #000;
+    image-rendering: pixelated;
+  }
+</style>
+</head>
+<body>
+<canvas id="scene" aria-label="Buket bunga merah muda berputar pelan dengan kupu-kupu biru di latar hitam"></canvas>
+
+<script>
+(() => {
+'use strict';
+
+/* ============================================================
+   BUKET UNTUK ALYA
+   Satu file, tanpa interaksi. Animasi otomatis seperti video.
+   Kalau mau mengganti warna bunga, cukup ubah PALETTE di bawah.
+   ============================================================ */
+
+const TAU = Math.PI * 2;
+
+const PALETTE = {
+  lily: {
+    base:  '#fba1cb',
+    mid:   '#f56fb2',
+    deep:  '#c22a78',
+    edge:  '#fff2f8',
+    pale:  '#ffffff',
+    speck: '#8c1f52',
+    stamen:'#f0e2d2',
+    anther:'#d8762a'
+  },
+  rosePink: {
+    outer: '#d995a6',
+    mid:   '#e8a9b9',
+    inner: '#a55e71',
+    edge:  '#fbe4ea',
+    shadow:'#653948'
+  },
+  roseCream: {
+    outer: '#e4cbae',
+    mid:   '#f3dfc8',
+    inner: '#b89171',
+    edge:  '#fdf4e8',
+    shadow:'#735845'
+  },
+  wrap: {
+    base:  '#b98694',
+    light: '#dfb8c3',
+    dark:  '#7c5060',
+    rim:   '#f0d4db'
+  },
+  ribbon: {
+    base:  '#e3dcda',
+    light: '#fbf8f6',
+    dark:  '#8f888b'
+  },
+  leaf: {
+    base:  '#4a6942',
+    light: '#86a169',
+    dark:  '#243a22'
+  },
+  stem: {
+    base:  '#4c5c38',
+    light: '#81915d'
+  },
+  butterfly: {
+    deep:  '#0a2a6b',
+    mid:   '#146bff',
+    cyan:  '#55d6ff',
+    white: '#eaffff',
+    body:  '#081426'
+  }
+};
+
+const CONFIG = {
+  cycle: 15.23,
+  startOffset: 1.12,
+  baseRotation: -3.275,
+  cameraDistance: 430,
+  fitHeight: 0.89,
+  fitWidth: 1.12
+};
+
+const canvas = document.getElementById('scene');
+const ctx = canvas.getContext('2d', { alpha: false });
+
+let W = 0, H = 0, cx = 0, cy = 0;
+let img = null, pix = null, zbuf = null;
+let baseK = 1, targetH = 1, closeupZoom = 2.6;
+let reduced = false;
+
+try {
+  reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+} catch (e) {}
+
+function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+function lerp(a, b, t) { return a + (b - a) * t; }
+function smooth(t) {
+  t = clamp(t, 0, 1);
+  return t * t * (3 - 2 * t);
+}
+function easeInOut(t) {
+  t = clamp(t, 0, 1);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+function rand(a = 1, b) {
+  if (b === undefined) { b = a; a = 0; }
+  return a + Math.random() * (b - a);
+}
+function hash(n) {
+  n = (n ^ 61) ^ (n >>> 16);
+  n = n + (n << 3);
+  n = n ^ (n >>> 4);
+  n = Math.imul(n, 0x27d4eb2d);
+  n = n ^ (n >>> 15);
+  return (n >>> 0) / 4294967296;
+}
+function hexRGB(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+}
+const C = {};
+for (const group in PALETTE) {
+  C[group] = {};
+  for (const key in PALETTE[group]) C[group][key] = hexRGB(PALETTE[group][key]);
+}
+function mix(c1, c2, t) {
+  t = clamp(t, 0, 1);
+  return [
+    c1[0] + (c2[0] - c1[0]) * t,
+    c1[1] + (c2[1] - c1[1]) * t,
+    c1[2] + (c2[2] - c1[2]) * t
+  ];
+}
+function jitterColor(c, amount) {
+  const j = (Math.random() * 2 - 1) * amount;
+  return [c[0] + j, c[1] + j, c[2] + j];
+}
+
+function makeCloud() {
+  return { x: [], y: [], z: [], nx: [], ny: [], nz: [], r: [], g: [], b: [], s: [] };
+}
+function addPoint(cloud, x, y, z, nx, ny, nz, c, size = 0.5) {
+  const l = Math.hypot(nx, ny, nz) || 1;
+  cloud.x.push(x); cloud.y.push(y); cloud.z.push(z);
+  cloud.nx.push(nx / l); cloud.ny.push(ny / l); cloud.nz.push(nz / l);
+  cloud.r.push(clamp(c[0], 0, 255));
+  cloud.g.push(clamp(c[1], 0, 255));
+  cloud.b.push(clamp(c[2], 0, 255));
+  cloud.s.push(size);
+}
+function finalizeCloud(cloud) {
+  cloud.n = cloud.x.length;
+  for (const k of ['x', 'y', 'z', 'nx', 'ny', 'nz', 'r', 'g', 'b', 's']) {
+    cloud[k] = Float32Array.from(cloud[k]);
+  }
+  return cloud;
+}
+
+const bouquet = makeCloud();
+const butterflies = [];
+const motes = makeCloud();
+
+function resize() {
+  const s = Math.min(
+    window.innerWidth < 700 ? 0.72 : 0.42,
+    620 / Math.max(1, window.innerWidth),
+    560 / Math.max(1, window.innerHeight)
+  );
+  W = Math.max(240, Math.round(window.innerWidth * s));
+  H = Math.max(280, Math.round(window.innerHeight * s));
+  canvas.width = W;
+  canvas.height = H;
+  ctx.imageSmoothingEnabled = false;
+
+  img = ctx.createImageData(W, H);
+  pix = new Uint32Array(img.data.buffer);
+  zbuf = new Float32Array(W * H);
+
+  cx = W * 0.5;
+  cy = H * 0.535;
+  targetH = Math.min(H * CONFIG.fitHeight, W * CONFIG.fitWidth);
+  baseK = targetH / 112;
+  closeupZoom = clamp(Math.min(H / (38 * baseK), W / (29 * baseK)), 2.7, 4.8);
+}
+
+window.addEventListener('resize', resize, { passive: true });
+
+function basisFromNormal(nx, ny, nz, roll = 0) {
+  let l = Math.hypot(nx, ny, nz) || 1;
+  nx /= l; ny /= l; nz /= l;
+  const uy = Math.abs(ny) > 0.93 ? 0 : 1;
+  const uz = Math.abs(ny) > 0.93 ? 1 : 0;
+  let rx = uy * nz - uz * ny;
+  let ry = uz * nx - nx * 0;
+  let rz = 0 * ny - uy * nx;
+  l = Math.hypot(rx, ry, rz) || 1;
+  rx /= l; ry /= l; rz /= l;
+  let ux = ny * rz - nz * ry;
+  let uyy = nz * rx - nx * rz;
+  let uz2 = nx * ry - ny * rx;
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+  const r2x = rx * cr + ux * sr;
+  const r2y = ry * cr + uyy * sr;
+  const r2z = rz * cr + uz2 * sr;
+  const u2x = ux * cr - rx * sr;
+  const u2y = uyy * cr - ry * sr;
+  const u2z = uz2 * cr - rz * sr;
+  return {
+    nx, ny, nz,
+    rx: r2x, ry: r2y, rz: r2z,
+    ux: u2x, uy: u2y, uz: u2z
+  };
+}
+
+function addLily(cx0, cy0, cz0, nx, ny, nz, scale, roll, variant) {
+  const F = basisFromNormal(nx, ny, nz, roll);
+  const L = 12.6 * scale;
+  const Wd = 6.0 * scale;
+  const petalCount = 6;
+  const rows = 22, cols = 16;
+  const startA = variant * 0.21 + 0.12;
+  const hueShift = hash(variant * 131 + 7) - 0.5;
+
+  for (let p = 0; p < petalCount; p++) {
+    const a = startA + p * TAU / petalCount + (hash(variant * 53 + p * 17) - 0.5) * 0.12;
+    const ca = Math.cos(a), sa = Math.sin(a);
+    const radialX = F.rx * ca + F.ux * sa;
+    const radialY = F.ry * ca + F.uy * sa;
+    const radialZ = F.rz * ca + F.uz * sa;
+    const lateralX = -F.rx * sa + F.ux * ca;
+    const lateralY = -F.ry * sa + F.uy * ca;
+    const lateralZ = -F.rz * sa + F.uz * ca;
+    const petalScale = 0.94 + 0.11 * hash(variant * 211 + p * 41);
+    const curl = (hash(variant * 307 + p * 23) - 0.5) * 0.26;
+
+    for (let i = 0; i < rows; i++) {
+      const t = Math.pow((i + 0.55) / rows, 0.92);
+      const bell = Math.pow(Math.sin(Math.PI * clamp(t * 0.93 + 0.045, 0, 1)), 0.66);
+      const wNow = Wd * petalScale * bell * (1 - 0.14 * t);
+      const tt = t * petalScale;
+      for (let j = 0; j < cols; j++) {
+        const q = ((j + 0.5) / cols) * 2 - 1;
+        const qj = clamp(q + (hash(variant * 97 + p * 31 + i * 7 + j) - 0.5) * 0.12, -1, 1);
+        const edge = Math.abs(qj);
+        const lat = wNow * qj;
+        const x = ca * L * tt + lateralX * lat;
+        const y = sa * L * tt + lateralY * lat;
+        let z = (1.35 * Math.sin(t * Math.PI) - 0.8 * t * t + 0.14) * scale;
+        z += (curl * t * t + (qj * qj - 0.5) * 0.28) * scale;
+        z += (hash(variant * 191 + p * 13 + i * 3 + j * 5) - 0.5) * 0.12;
+
+        let col = mix(C.lily.mid, C.lily.deep, smooth((0.42 - edge) / 0.42));
+        col = mix(col, C.lily.mid, smooth((t - 0.05) / 0.3) * 0.35);
+        col = mix(col, C.lily.base, smooth((edge - 0.3) / 0.34));
+        col = mix(col, C.lily.edge, smooth((edge - 0.7) / 0.22));
+        col = mix(col, C.lily.edge, smooth((t - 0.8) / 0.16) * 0.6);
+        col = mix(col, C.lily.pale, smooth((0.14 - t) / 0.14) * 0.7);
+        if (edge > 0.9) col = mix(col, C.lily.pale, (edge - 0.9) / 0.1 * 0.55);
+        if (hueShift > 0) col = mix(col, C.rosePink.mid, hueShift * 0.25);
+        else col = mix(col, [255, 190, 208], -hueShift * 0.2);
+        // Bintik-bintik khas lily.
+        const speck = hash(variant * 7013 + p * 991 + i * 37 + j * 131);
+        if (speck < 0.045 && edge < 0.52 && t > 0.16 && t < 0.82) {
+          col = mix(col, C.lily.speck, 0.5);
+        }
+        col = jitterColor(col, 1.8);
+
+        let pnx = F.nx * 0.72 + radialX * (0.2 + 0.12 * Math.sin(t * Math.PI));
+        let pny = F.ny * 0.72 + radialY * (0.2 + 0.12 * Math.sin(t * Math.PI));
+        let pnz = F.nz * 0.72 + radialZ * (0.2 + 0.12 * Math.sin(t * Math.PI));
+        pnx += lateralX * qj * 0.22;
+        pny += lateralY * qj * 0.22;
+        pnz += lateralZ * qj * 0.22;
+
+        const px = cx0 + F.rx * x + F.ux * y + F.nx * z;
+        const py = cy0 + F.ry * x + F.uy * y + F.ny * z;
+        const pz = cz0 + F.rz * x + F.uz * y + F.nz * z;
+        let psize = rand(0.92, 1.2);
+        if (edge > 0.86) psize = rand(1.05, 1.32);
+        if ((i * cols + j + p * 3) % 17 === 0) psize = rand(1.3, 1.5);
+        addPoint(bouquet, px, py, pz, pnx, pny, pnz, col, psize);
+      }
+    }
+  }
+
+  // Benang sari dengan kepala sari oranye-kecokelatan.
+  for (let j = 0; j < 6; j++) {
+    const a = j * TAU / 6 + startA + 0.32;
+    const spread = rand(0.42, 0.6);
+    let dx = F.nx * 0.9 + F.rx * Math.cos(a) * spread + F.ux * Math.sin(a) * spread;
+    let dy = F.ny * 0.9 + F.ry * Math.cos(a) * spread + F.uy * Math.sin(a) * spread;
+    let dz = F.nz * 0.9 + F.rz * Math.cos(a) * spread + F.uz * Math.sin(a) * spread;
+    const dl = Math.hypot(dx, dy, dz) || 1;
+    dx /= dl; dy /= dl; dz /= dl;
+    const len = rand(4.6, 6.4) * scale;
+    const latX = F.rx * Math.sin(a) - F.ux * Math.cos(a);
+    const latY = F.ry * Math.sin(a) - F.uy * Math.cos(a);
+    const latZ = F.rz * Math.sin(a) - F.uz * Math.cos(a);
+    for (let k = 0; k < 10; k++) {
+      const t = k / 9;
+      const c = mix(C.lily.stamen, [244, 238, 228], t * 0.5);
+      addPoint(bouquet,
+        cx0 + dx * len * t, cy0 + dy * len * t, cz0 + dz * len * t,
+        dx, dy, dz, jitterColor(c, 4), rand(0.72, 1.05));
+    }
+    const ex = cx0 + dx * len, ey = cy0 + dy * len, ez = cz0 + dz * len;
+    for (let k = 0; k < 15; k++) {
+      const u = rand(-0.95, 0.95) * scale, v = rand(-0.42, 0.42) * scale;
+      const c = mix(C.lily.anther, [128, 56, 22], rand(0, 0.5));
+      addPoint(bouquet, ex + dx * u + latX * v, ey + dy * u + latY * v, ez + dz * u + latZ * v,
+        dx, dy, dz, jitterColor(c, 7), rand(0.95, 1.42));
+    }
+  }
+  for (let k = 0; k < 10; k++) {
+    const d = 0.6 + k * 0.4;
+    addPoint(bouquet,
+      cx0 + F.nx * d * scale, cy0 + F.ny * d * scale, cz0 + F.nz * d * scale,
+      F.nx, F.ny, F.nz, mix(C.lily.stamen, C.leaf.light, 0.3), 0.35);
+  }
+}
+
+function addRose(cx0, cy0, cz0, nx, ny, nz, radius, roll, kind) {
+  const F = basisFromNormal(nx, ny, nz, roll);
+  const P = kind === 0 ? C.rosePink : C.roseCream;
+  const layers = [
+    { count: 7, r0: 0.22, r1: 1.0, w: 0.95, z: 0.0, rows: 8, cols: 9 },
+    { count: 5, r0: 0.12, r1: 0.68, w: 0.82, z: 1.05, rows: 7, cols: 8 },
+    { count: 4, r0: 0.06, r1: 0.4, w: 0.62, z: 2.0, rows: 6, cols: 6 }
+  ];
+
+  for (let l = 0; l < layers.length; l++) {
+    const L = layers[l];
+    const baseA = l * 0.57 + 0.25;
+    for (let p = 0; p < L.count; p++) {
+      const a = baseA + p * TAU / L.count + (hash(kind * 733 + l * 97 + p * 13) - 0.5) * 0.16;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const petalTone = hash(l * 977 + p * 131 + kind * 3119);
+      const rr0 = L.r0 * radius, rr1 = L.r1 * radius;
+      for (let i = 0; i < L.rows; i++) {
+        const t = (i + 0.55) / L.rows;
+        const rr = lerp(rr0, rr1, t);
+        const width = L.w * radius
+          * Math.pow(Math.sin(Math.PI * clamp(0.1 + t * 0.9, 0.01, 0.99)), 0.55)
+          * (0.45 + 0.55 * t);
+        for (let j = 0; j < L.cols; j++) {
+          const q = ((j + 0.5) / L.cols) * 2 - 1;
+          const lat = width * q;
+          const x = ca * rr - sa * lat;
+          const y = sa * rr + ca * lat;
+          let z = L.z + 1.0 * Math.sin(Math.PI * t) * (1 - 0.3 * Math.abs(q)) + 0.25 * Math.abs(q);
+          z += (hash(kind * 53 + l * 29 + p * 7 + i * 3 + j) - 0.5) * 0.22;
+
+          let col = mix(P.inner, P.mid, smooth(t * 1.15 + 0.02));
+          if (l === 0) col = mix(col, P.outer, 0.4 + 0.15 * smooth(t));
+          else if (l === 1) col = mix(col, P.outer, 0.18);
+          if (petalTone > 0.7) col = mix(col, P.edge, 0.1);
+          // Tepi kelopak lebih terang, pangkal gelap seperti mawar spiral.
+          col = mix(col, P.edge, smooth((q - 0.55) / 0.45) * 0.62);
+          col = mix(col, P.shadow, smooth((-q - 0.55) / 0.45) * 0.5);
+          if (i === 0) col = mix(col, P.shadow, 0.42);
+          if (i === L.rows - 1 && l < 2) col = mix(col, P.edge, 0.3);
+          col = jitterColor(col, 1.8);
+
+          let pnx = F.nx + F.rx * ca * (0.25 + t * 0.25);
+          let pny = F.ny + F.ry * ca * (0.25 + t * 0.25);
+          let pnz = F.nz + F.rz * ca * (0.25 + t * 0.25);
+          pnx += -F.rx * sa * q * 0.25;
+          pny += -F.ry * sa * q * 0.25;
+          pnz += -F.rz * sa * q * 0.25;
+
+          const px = cx0 + F.rx * x + F.ux * y + F.nx * z;
+          const py = cy0 + F.ry * x + F.uy * y + F.ny * z;
+          const pz = cz0 + F.rz * x + F.uz * y + F.nz * z;
+          let psize = rand(0.9, 1.2);
+          if (q > 0.72) psize = rand(1.02, 1.3);
+          if ((i * L.cols + j + p * 5) % 19 === 0) psize = rand(1.28, 1.48);
+          addPoint(bouquet, px, py, pz, pnx, pny, pnz, col, psize);
+        }
+      }
+    }
+  }
+
+  // Pusaran mahkota mawar.
+  const swirlN = 86;
+  for (let k = 0; k < swirlN; k++) {
+    const u = k / (swirlN - 1);
+    const theta = u * TAU * 2.6 + 0.4;
+    const rr = radius * (0.04 + 0.5 * Math.pow(u, 0.85));
+    const x = Math.cos(theta) * rr;
+    const y = Math.sin(theta) * rr;
+    const z = 2.25 - 1.55 * u + 0.22 * Math.sin(theta * 2);
+    let col = mix(P.inner, P.mid, 0.2 + u * 0.5);
+    col = mix(col, P.edge, Math.pow(u, 2.4) * 0.55);
+    col = jitterColor(col, 4);
+    addPoint(bouquet,
+      cx0 + F.rx * x + F.ux * y + F.nx * z,
+      cy0 + F.ry * x + F.uy * y + F.ny * z,
+      cz0 + F.rz * x + F.uz * y + F.nz * z,
+      F.nx, F.ny, F.nz, col, rand(0.95, 1.35));
+  }
+}
+
+function addLeaf(baseX, baseY, baseZ, tipX, tipY, tipZ, width, normalX, normalY, normalZ, seed) {
+  let ax = tipX - baseX, ay = tipY - baseY, az = tipZ - baseZ;
+  const len = Math.hypot(ax, ay, az) || 1;
+  ax /= len; ay /= len; az /= len;
+  let nx = normalX, ny = normalY, nz = normalZ;
+  let sx = ay * nz - az * ny;
+  let sy = az * nx - ax * nz;
+  let sz = ax * ny - ay * nx;
+  let sl = Math.hypot(sx, sy, sz) || 1;
+  sx /= sl; sy /= sl; sz /= sl;
+  const N = 76;
+  for (let k = 0; k < N; k++) {
+    const t = Math.pow(rand(0.02, 1), 0.9);
+    const q = rand(-1, 1);
+    const w = width * Math.pow(Math.sin(Math.PI * clamp(t, 0.02, 0.98)), 0.72) * (1 - 0.2 * t);
+    const curl = Math.sin(Math.PI * t) * width * 0.3;
+    const x = baseX + ax * len * t + sx * w * q + nx * curl;
+    const y = baseY + ay * len * t + sy * w * q + ny * curl;
+    const z = baseZ + az * len * t + sz * w * q + nz * curl;
+    let col = mix(C.leaf.dark, C.leaf.base, smooth(t * 1.2));
+    col = mix(col, C.leaf.light, Math.pow(1 - Math.abs(q), 4) * 0.35);
+    if (Math.abs(q) > 0.83) col = mix(col, C.leaf.dark, 0.45);
+    col = jitterColor(col, 5 + hash(seed + k) * 7);
+    addPoint(bouquet, x, y, z, normalX + sx * q * 0.35, normalY + sy * q * 0.35, normalZ + sz * q * 0.35, col, rand(0.3, 0.9));
+  }
+}
+
+function addFiller(cx0, cy0, cz0, nx, ny, nz, scale, kind) {
+  const F = basisFromNormal(nx, ny, nz, rand(0, TAU));
+  const baseCol = kind === 0 ? C.roseCream.edge : C.lily.edge;
+  for (let p = 0; p < 5; p++) {
+    const a = p * TAU / 5 + rand(-0.08, 0.08);
+    const ca = Math.cos(a), sa = Math.sin(a);
+    for (let k = 0; k < 22; k++) {
+      const t = rand(0.08, 1);
+      const q = rand(-1, 1);
+      const rr = (0.7 + 2.9 * t) * scale;
+      const w = 2.1 * scale * Math.pow(Math.sin(Math.PI * clamp(t, 0.03, 0.97)), 0.7);
+      const x = ca * rr - sa * w * q;
+      const y = sa * rr + ca * w * q;
+      const z = Math.sin(Math.PI * t) * 0.8 * scale;
+      let col = mix(baseCol, kind === 0 ? C.roseCream.outer : C.lily.base, 0.35 + t * 0.2);
+      col = jitterColor(col, 6);
+      addPoint(bouquet,
+        cx0 + F.rx * x + F.ux * y + F.nx * z,
+        cy0 + F.ry * x + F.uy * y + F.ny * z,
+        cz0 + F.rz * x + F.uz * y + F.nz * z,
+        F.nx, F.ny, F.nz, col, rand(0.3, 0.8));
+    }
+  }
+  for (let k = 0; k < 16; k++) {
+    const x = rand(-0.9, 0.9) * scale, y = rand(-0.9, 0.9) * scale;
+    addPoint(bouquet,
+      cx0 + F.rx * x + F.ux * y + F.nx * scale * 0.8,
+      cy0 + F.ry * x + F.uy * y + F.ny * scale * 0.8,
+      cz0 + F.rz * x + F.uz * y + F.nz * scale * 0.8,
+      F.nx, F.ny, F.nz, jitterColor(C.roseCream.edge, 6), 0.5);
+  }
+}
+
+function addWrap() {
+  const neckY = -38, rimY = 6;
+  const neckR = 5.2, rimR = 42;
+  const rows = 56, cols = 128;
+
+  // Puncak-puncak kertas yang mencuat di tepi atas.
+  const crownAt = ang => {
+    const p1 = Math.max(0, Math.sin(ang * 4 + 0.55));
+    const p2 = Math.max(0, Math.sin(ang * 2 - 1.1));
+    return Math.pow(p1, 3.2) * 6.8 + Math.pow(p2, 5) * 3.0;
+  };
+
+  for (let row = 0; row < rows; row++) {
+    const v = (row + 0.5) / rows;
+    for (let col = 0; col < cols; col++) {
+      const ang = (col + (row % 2) * 0.5) / cols * TAU;
+      const peak = crownAt(ang);
+      const yTop = rimY + peak;
+      const y = lerp(neckY, yTop, v);
+      const baseR = lerp(neckR, rimR, Math.pow(v, 0.9));
+      const fold = 1 + 0.034 * Math.sin(ang * 5.5 + 0.7) + 0.018 * Math.sin(ang * 11 - v * 3.2);
+      const flare = 1 + (peak / 6.8) * 0.09 * v;
+      const r = baseR * fold * flare;
+      const x = Math.cos(ang) * r;
+      const z = Math.sin(ang) * r;
+      const foldLight = Math.sin(ang * 5.5 + 0.7);
+      let colr = mix(C.wrap.dark, C.wrap.base, 0.34 + smooth(v * 1.22) * 0.62);
+      colr = mix(colr, C.wrap.light, clamp(foldLight * 0.42 + 0.24, 0, 0.52) * (0.3 + v * 0.5));
+      if (peak > 1.2) colr = mix(colr, C.wrap.light, Math.min(0.35, peak * 0.045));
+      if (v > 0.95) colr = mix(colr, C.wrap.rim, (v - 0.95) / 0.05 * 0.7);
+      // Baris mendatar halus seperti serat kertas.
+      const band = Math.sin(row * 1.85 + ang * 1.2) * 0.035;
+      colr = [colr[0] * (1 + band), colr[1] * (1 + band), colr[2] * (1 + band)];
+      colr = jitterColor(colr, 4.5);
+
+      const nx = Math.cos(ang) + foldLight * 0.08;
+      const nz = Math.sin(ang) + Math.cos(ang * 11) * 0.05;
+      const ny = -0.62;
+      addPoint(bouquet, x, y, z, nx, ny, nz, colr, rand(0.82, 1.32));
+    }
+  }
+
+  // Lip kertas di bibir buket, bergelombang dan agak berantakan.
+  for (let k = 0; k < 720; k++) {
+    const ang = rand(0, TAU);
+    const peak = crownAt(ang);
+    const r = rimR * (1 + (peak / 6.8) * 0.09) + rand(-1.3, 2.2);
+    const y = rimY + peak + rand(-1.6, 1.6);
+    let colr = mix(C.wrap.base, C.wrap.rim, rand(0.3, 0.95));
+    if (rand() < 0.15) colr = mix(colr, C.wrap.dark, 0.3);
+    colr = jitterColor(colr, 5);
+    addPoint(bouquet, Math.cos(ang) * r, y, Math.sin(ang) * r,
+      Math.cos(ang), 0.4, Math.sin(ang), colr, rand(0.85, 1.42));
+  }
+
+  // Bagian dalam buket gelap supaya kedalaman kertas terasa.
+  for (let k = 0; k < 420; k++) {
+    const ang = rand(0, TAU);
+    const r = rimR * rand(0.6, 0.95);
+    const y = rimY + rand(-0.6, 3.2);
+    addPoint(bouquet, Math.cos(ang) * r, y, Math.sin(ang) * r,
+      Math.cos(ang), 0.6, Math.sin(ang),
+      mix(C.wrap.dark, [30, 19, 24], rand(0.1, 0.6)), rand(0.4, 1));
+  }
+
+  // Lipatan vertikal yang menangkap cahaya.
+  for (let f = 0; f < 6; f++) {
+    const baseAng = f * TAU / 6 + 0.35;
+    for (let k = 0; k < 34; k++) {
+      const v = (k + 0.5) / 34;
+      const ang = baseAng + Math.sin(v * 4.2 + f) * 0.025;
+      const peak = crownAt(ang);
+      const y = lerp(neckY + 3, rimY + peak - 2, v);
+      const r = lerp(neckR, rimR, Math.pow(v, 0.9)) * 1.014;
+      const colr = mix(C.wrap.base, C.wrap.light, 0.3 + v * 0.4);
+      addPoint(bouquet, Math.cos(ang) * r, y, Math.sin(ang) * r,
+        Math.cos(ang), -0.55, Math.sin(ang), jitterColor(colr, 4), rand(0.55, 1));
+    }
+  }
+}
+
+function addSkirt() {
+  const topY = -35, botY = -58;
+  const rows = 24, cols = 86;
+  for (let row = 0; row < rows; row++) {
+    const v = (row + rand(0.1, 0.95)) / rows;
+    const y = lerp(topY, botY, v);
+    const prof = Math.sin(Math.PI * clamp((y - botY) / (topY - botY), 0, 1));
+    const rBase = 3.6 + 12.7 * Math.pow(prof, 0.62);
+    for (let col = 0; col < cols; col++) {
+      const ang = (col + (row % 2) * 0.5 + rand(-0.5, 0.5)) / cols * TAU;
+      const pleat = 1 + 0.055 * Math.sin(ang * 7 + 0.4) + 0.025 * Math.sin(ang * 13 - 0.9);
+      const r = rBase * pleat;
+      const x = Math.cos(ang) * r;
+      const z = Math.sin(ang) * r;
+      let colr = mix(C.wrap.dark, C.wrap.base, 0.36 + smooth(v * 1.15) * 0.6);
+      colr = mix(colr, C.wrap.light, clamp(Math.sin(ang * 7 + 0.4) * 0.38 + 0.2, 0, 0.44));
+      if (v < 0.16) colr = mix(colr, C.wrap.rim, 0.35);
+      colr = jitterColor(colr, 4.5);
+      addPoint(bouquet, x, y, z, Math.cos(ang), -0.2, Math.sin(ang), colr, rand(0.74, 1.3));
+    }
+  }
+  for (let k = 0; k < 210; k++) {
+    const ang = rand(0, TAU);
+    const y = botY + rand(-1, 2.5);
+    const r = rand(1.5, 7);
+    addPoint(bouquet, Math.cos(ang) * r, y, Math.sin(ang) * r,
+      Math.cos(ang), 0.1, Math.sin(ang),
+      jitterColor(mix(C.wrap.dark, C.wrap.base, rand(0.2, 0.7)), 7), rand(0.4, 1));
+  }
+}
+
+function ribbonPoint(x, y, z, nx, ny, nz, col, size) {
+  addPoint(bouquet, x, y, z, nx, ny, nz, jitterColor(col, 6), size);
+}
+
+function addBow() {
+  const bowX = -1.2, loopY = -27.6, loopZ = 16.6;
+  for (let side = -1; side <= 1; side += 2) {
+    const loopX = bowX + side * 8.3;
+    const rx = 9.4, ry = 6.3;
+    const rot = side * -0.34;
+    for (let k = 0; k < 460; k++) {
+      const a = rand(0, TAU);
+      const rad = 0.26 + Math.pow(rand(0, 1), 0.72) * 0.74;
+      let ex = Math.cos(a) * rx * rad;
+      let ey = Math.sin(a) * ry * rad;
+      const erx = ex * Math.cos(rot) - ey * Math.sin(rot);
+      const ery = ex * Math.sin(rot) + ey * Math.cos(rot);
+      const x = loopX + erx;
+      const y = loopY + ery;
+      const z = loopZ + Math.sin(a * 2 + side) * 0.9 + rand(-0.6, 0.6);
+      // Bagian atas loop menangkap cahaya, bagian dalam sedikit gelap.
+      const topness = clamp(0.5 - Math.sin(a) * 0.5, 0, 1);
+      let colr = mix(C.ribbon.dark, C.ribbon.base, 0.42 + topness * 0.45);
+      colr = mix(colr, C.ribbon.light, clamp(topness - 0.35, 0, 1) * 0.9 + (1 - rad) * 0.12);
+      if (rad > 0.88) colr = mix(colr, C.ribbon.light, 0.35);
+      if (rad < 0.34) colr = mix(colr, C.ribbon.dark, 0.42);
+      ribbonPoint(x, y, z, side * 0.25, 0.2, 0.95, colr, rand(0.86, 1.4));
+    }
+  }
+
+  // Simpul tengah.
+  for (let k = 0; k < 130; k++) {
+    const a = rand(0, TAU);
+    const r = Math.sqrt(rand(0, 1));
+    const x = bowX - 0.8 + Math.cos(a) * r * 2.9;
+    const y = loopY - 2.2 + Math.sin(a) * r * 2.4;
+    const z = loopZ + 1.5 + rand(-0.8, 1.0);
+    let colr = mix(C.ribbon.base, C.ribbon.light, rand(0.35, 0.9));
+    if (r > 0.8 && Math.sin(a) > 0.2) colr = mix(colr, C.ribbon.dark, 0.35);
+    ribbonPoint(x, y, z, 0, 0.1, 1, colr, rand(0.6, 1.3));
+  }
+
+  // Pita yang melingkari leher buket (menempel di depan kertas).
+  for (let k = 0; k < 240; k++) {
+    const a = rand(-0.95, 0.95) + Math.PI * 0.5;
+    const rr = 12.7 + rand(-0.4, 0.7);
+    const y = -31.6 + rand(-1.5, 1.5);
+    const x = bowX + Math.cos(a) * rr * 0.88;
+    const z = Math.sin(a) * rr + 1.2;
+    let colr = mix(C.ribbon.base, C.ribbon.light, 0.35 + Math.sin(a) * 0.35);
+    if (Math.abs(y + 31.6) > 1.05) colr = mix(colr, C.ribbon.dark, 0.4);
+    ribbonPoint(x, y, z, Math.cos(a), 0, Math.sin(a), colr, rand(0.5, 1.1));
+  }
+
+  // Ekor pita menggantung di depan.
+  for (let side = -1; side <= 1; side += 2) {
+    for (let k = 0; k < 280; k++) {
+      const t = rand(0, 1);
+      const y = loopY - 4.4 - t * 17.0;
+      const x = bowX + side * (2.6 + t * 6.2) + Math.sin(t * 5 + side) * 1.3 + rand(-1.5, 1.5);
+      const z = loopZ + 0.9 + t * 1.1 + Math.sin(t * 6.5) * 0.8 + rand(-0.5, 0.5);
+      const edge = Math.abs(x - (bowX + side * (2.6 + t * 6.2) + Math.sin(t * 5 + side) * 1.3));
+      let colr = mix(C.ribbon.base, C.ribbon.light, 0.3 + t * 0.35);
+      if (edge > 1.0) colr = mix(colr, C.ribbon.dark, 0.3);
+      ribbonPoint(x, y, z, 0, 0, 1, colr, rand(0.84, 1.4));
+    }
+  }
+}
+
+function addStem(x1, y1, z1, x2, y2, z2, seed) {
+  const bend = rand(-5, 5);
+  for (let k = 0; k < 26; k++) {
+    const t = k / 25;
+    const x = lerp(x1, x2, t) + Math.sin(t * Math.PI) * bend * 0.4;
+    const y = lerp(y1, y2, t);
+    const z = lerp(z1, z2, t) + Math.cos(t * Math.PI) * bend * 0.25;
+    const colr = mix(C.stem.base, C.stem.light, rand(0.1, 0.5));
+    addPoint(bouquet, x, y, z, 0, 0.3, 1, jitterColor(colr, 6), rand(0.3, 0.8));
+  }
+}
+
+function buildBouquet() {
+  addWrap();
+  addSkirt();
+  addBow();
+
+  // Daun hijau yang mengintip di sela-sela bunga.
+  const rimLeaves = 10;
+  for (let i = 0; i < rimLeaves; i++) {
+    const a = i * TAU / rimLeaves + 0.3 + rand(-0.12, 0.12);
+    const r0 = rand(27, 33), r1 = rand(41, 47);
+    const bx = Math.cos(a) * r0, bz = Math.sin(a) * r0;
+    const tx = Math.cos(a + rand(-0.18, 0.18)) * r1;
+    const tz = Math.sin(a + rand(-0.18, 0.18)) * r1;
+    const ty = rand(12, 20);
+    addLeaf(bx, rand(4, 8), bz, tx, ty, tz, rand(2.6, 3.6),
+      Math.cos(a) * 0.4, 0.55, Math.sin(a) * 0.4 + 0.55, i * 73);
+  }
+  const innerLeaves = [
+    [-30, 18, 19, -42, 26, 24, 2.4], [30, 19, 18, 42, 27, 22, 2.3],
+    [-11, 16, 29, -18, 10, 37, 2.2], [13, 22, 28, 21, 18, 35, 2.2],
+    [-17, 40, 13, -26, 48, 15, 2.0], [14, 42, 11, 23, 49, 12, 2.0],
+    [0, 12, 23, 1, 7, 35, 2.4], [23, 14, 14, 33, 15, 26, 2.2],
+    [-27, 37, -2, -35, 44, -4, 2.2], [25, 38, -3, 34, 44, -5, 2.1]
+  ];
+  innerLeaves.forEach((L, i) => {
+    addLeaf(L[0], L[1], L[2], L[3], L[4], L[5], L[6], 0.12, 0.55, 0.83, 300 + i * 41);
+  });
+
+  // Bunga-bunga besar disusun mengikuti bola (depan, samping, belakang)
+  // supaya buket terlihat penuh dari segala arah putaran.
+  const lilies = [
+    [0.0, 28.6, 24.6, 0.02, 0.14, 0.99, 1.18, 0.15],      // lily utama di tengah depan
+    [5.7, 40.4, 3.7, 0.22, 0.94, 0.15, 1.00, 0.40],
+    [9.4, 38.1, -11.0, 0.37, 0.81, -0.45, 0.95, 0.60],
+    [0.9, 37.0, 16.4, 0.04, 0.74, 0.67, 1.00, -0.35],
+    [15.8, 39.6, 12.0, 0.34, 0.56, 0.76, 0.94, 0.35],
+    [20.5, 34.7, 0.7, 0.81, 0.59, 0.03, 0.96, 0.30],
+    [-16.6, 33.5, 13.6, -0.65, 0.52, 0.56, 0.98, 0.60],
+    [21.4, 28.9, -12.1, 0.84, 0.22, -0.50, 0.95, -0.30],
+    [-11.0, 26.6, -22.0, -0.43, 0.07, -0.90, 0.96, 0.20],
+    [23.6, 25.5, 9.2, 0.93, 0.00, 0.37, 0.98, 0.50],
+    [-23.8, 24.4, 8.6, -0.93, -0.07, 0.35, 0.98, -0.25],
+    [-2.1, 17.5, -20.9, -0.08, -0.52, -0.85, 0.94, 0.15]
+  ];
+  lilies.forEach((f, i) => {
+    addLily(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], i);
+    addStem(f[0] * 0.24, -25, f[2] * 0.18, f[0], f[1] - 4, f[2] - 4, i);
+  });
+
+  const roses = [
+    [-11.6, 39.3, 1.6, -0.45, 0.89, 0.06, 9.6, 0.50, 1],
+    [-13.6, 35.8, -12.8, -0.53, 0.67, -0.52, 9.6, 0.20, 0],
+    [2.8, 32.4, -21.8, 0.11, 0.44, -0.89, 10.0, 0.40, 1],
+    [-23.8, 30.1, -4.8, -0.93, 0.30, -0.20, 9.8, 0.30, 0],
+    [11.4, 23.2, -21.6, 0.45, -0.15, -0.88, 9.4, 0.60, 0],
+    [-20.7, 20.9, -12.4, -0.81, -0.30, -0.51, 9.4, 0.50, 1],
+    [23.3, 19.8, -4.1, 0.91, -0.37, -0.17, 9.6, 0.20, 0],
+    [-13.0, 17.0, 21.5, -0.50, -0.42, 0.76, 10.0, 0.35, 0],
+    [19.5, 18.5, 19.5, 0.55, -0.42, 0.72, 9.8, 0.50, 1],
+    [16.5, 30.0, 20.5, 0.42, 0.12, 0.90, 9.6, 0.20, 1],
+    [-4.5, 12.5, 17.5, -0.15, -0.55, 0.82, 9.0, 0.30, 0]
+  ];
+  roses.forEach((f, i) => {
+    addRose(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8]);
+    addStem(f[0] * 0.22, -25, f[2] * 0.18, f[0], f[1] - 3, f[2] - 3, 20 + i);
+  });
+
+  // Bunga kecil pengisi celah.
+  const fillers = [
+    [-11.5, 37.5, 21.0, -0.3, 0.42, 0.86, 0.9, 0],
+    [9.0, 39.0, 20.0, 0.25, 0.5, 0.83, 0.9, 1],
+    [-6.0, 9.8, 29.0, -0.1, -0.25, 0.96, 0.95, 0],
+    [7.5, 10.2, 28.5, 0.12, -0.25, 0.96, 0.95, 1],
+    [-27.0, 12.0, 18.5, -0.6, -0.1, 0.79, 0.95, 0],
+    [27.5, 13.0, 17.0, 0.62, -0.08, 0.78, 0.95, 1],
+    [-29.0, 32.0, 8.0, -0.75, 0.3, 0.59, 0.92, 0],
+    [29.5, 31.0, 6.0, 0.78, 0.3, 0.55, 0.92, 1],
+    [0.5, 45.5, 9.0, 0.0, 0.75, 0.66, 0.9, 1],
+    [-12.0, 41.5, 12.0, -0.3, 0.65, 0.7, 0.86, 0],
+    [-2.0, 43.5, 12.0, -0.05, 0.7, 0.71, 0.86, 1]
+  ];
+  fillers.forEach((f, i) => addFiller(f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7]));
+
+  // Inti buket: daun dan bayangan gelap supaya sela bunga tidak berlubang hitam.
+  for (let i = 0; i < 950; i++) {
+    const a = rand(0, TAU), cb = Math.acos(rand(-0.85, 0.9));
+    const rr = rand(9, 17);
+    const dx = Math.sin(cb) * Math.cos(a), dy = Math.cos(cb), dz = Math.sin(cb) * Math.sin(a);
+    const x = dx * rr * 1.15, y = 25 + dy * rr * 0.95, z = dz * rr * 1.1;
+    const t = rand();
+    const col = t < 0.45 ? mix(C.leaf.dark, C.leaf.base, rand(0.1, 0.7))
+      : t < 0.8 ? mix(C.rosePink.shadow, C.rosePink.inner, rand(0.2, 0.8))
+      : mix(C.lily.deep, C.rosePink.shadow, rand(0.2, 0.7));
+    addPoint(bouquet, x, y, z, dx, -0.1, dz, jitterColor(col, 4), rand(0.6, 1.05));
+  }
+
+  // Kelopak/daun kecil di belakang bunga untuk kedalaman.
+  for (let i = 0; i < 180; i++) {
+    const a = rand(0, TAU);
+    const r = rand(13, 34);
+    const y = rand(8, 43);
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r * 0.8 + 2;
+    addPoint(bouquet, x, y, z, Math.cos(a) * 0.3, 0.4, Math.sin(a) * 0.25 + 0.6,
+      jitterColor(mix(C.leaf.dark, C.leaf.base, rand(0.2, 0.85)), 7), rand(0.3, 0.9));
+  }
+}
+
+function addMotes() {
+  for (let i = 0; i < 64; i++) {
+    const a = rand(0, TAU), r = rand(22, 62);
+    const x = Math.cos(a) * r;
+    const z = Math.sin(a) * r * 0.8;
+    const y = rand(-42, 58);
+    const blue = rand() < 0.18;
+    const c = blue ? mix(C.butterfly.mid, C.butterfly.cyan, rand(0.2, 0.7))
+                   : mix(C.wrap.base, C.wrap.light, rand(0.2, 0.8));
+    addPoint(motes, x, y, z, 0, 0, 1, jitterColor(c, 8).map(v => v * 0.55), rand(0.1, 0.5));
+  }
+}
+
+function pointInPoly(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    if (((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function distToPoly(x, y, poly) {
+  let best = 1e9;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const ax = poly[j][0], ay = poly[j][1];
+    const bx = poly[i][0], by = poly[i][1];
+    const dx = bx - ax, dy = by - ay;
+    const l2 = dx * dx + dy * dy || 1;
+    const t = clamp(((x - ax) * dx + (y - ay) * dy) / l2, 0, 1);
+    const px = ax + dx * t - x, py = ay + dy * t - y;
+    const d = Math.hypot(px, py);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function buildButterfly(scale) {
+  const cloud = makeCloud();
+  const fore = [
+    [0.15, 2.5], [2.0, 5.2], [4.7, 7.5], [7.2, 7.5], [9.0, 5.9],
+    [9.4, 3.9], [8.0, 2.0], [6.1, 0.7], [3.2, -0.3], [0.4, 0.1]
+  ];
+  const hind = [
+    [0.3, -0.1], [3.3, -0.8], [6.3, -2.0], [7.9, -4.1], [7.4, -6.3],
+    [5.3, -7.4], [3.0, -6.5], [1.1, -4.3], [0.1, -2.0]
+  ];
+  const polys = [fore, hind];
+  const spots = [
+    [6.2, 5.6, 0.64], [7.8, 4.0, 0.5], [4.7, 2.0, 0.55],
+    [5.3, -5.2, 0.62], [3.3, -3.6, 0.5], [7.0, -3.0, 0.46]
+  ];
+
+  for (let side = -1; side <= 1; side += 2) {
+    for (let k = 0; k < 260; k++) {
+      let px = 1, py = 1, poly = fore;
+      for (let tries = 0; tries < 40; tries++) {
+        poly = Math.random() < 0.56 ? fore : hind;
+        px = rand(0.1, 9.4);
+        py = rand(-7.6, 7.7);
+        if (pointInPoly(px, py, poly)) break;
+      }
+      const edgeD = distToPoly(px, py, poly);
+      let col = mix(C.butterfly.mid, C.butterfly.deep, smooth((px / 9.4) * 1.12));
+      const band = Math.exp(-Math.pow((px - 3.3) / 1.55, 2));
+      col = mix(col, C.butterfly.cyan, band * 0.66);
+      if (px < 1.6) col = mix(col, C.butterfly.cyan, 0.3);
+      for (let s = 0; s < spots.length; s++) {
+        const ds = Math.hypot(px - spots[s][0], py - spots[s][1]);
+        if (ds < spots[s][2]) col = mix(col, C.butterfly.white, (1 - ds / spots[s][2]) * 0.95);
+      }
+      if (edgeD < 0.58) col = mix(col, [8, 16, 54], smooth((0.58 - edgeD) / 0.58) * 0.86);
+      col = jitterColor(col, 8);
+      const wx = side * px * scale;
+      const wy = py * scale;
+      const wz = (Math.sin(px * 0.55 + py * 0.3) * 0.16 + rand(-0.12, 0.12)) * scale;
+      addPoint(cloud, wx, wy, wz, 0, 0, 1, col, rand(0.7, 1.75));
+    }
+
+    for (const poly of polys) {
+      const nE = poly.length;
+      for (let k = 0; k < 54; k++) {
+        const e = Math.floor(rand(0, nE));
+        const f = rand(0, 1);
+        const a = poly[e], b = poly[(e + 1) % nE];
+        const px = lerp(a[0], b[0], f) + rand(-0.05, 0.05);
+        const py = lerp(a[1], b[1], f) + rand(-0.05, 0.05);
+        let col = mix([8, 18, 58], C.butterfly.deep, rand(0.1, 1));
+        if (Math.random() < 0.13) col = mix(col, C.butterfly.cyan, 0.32);
+        addPoint(cloud, side * px * scale, py * scale, rand(-0.2, 0.2) * scale, 0, 0, 1, jitterColor(col, 6), rand(0.7, 1.4));
+      }
+    }
+  }
+
+  // Badan kupu-kupu.
+  for (let k = 0; k < 72; k++) {
+    const u = rand(0, 1);
+    const y = lerp(-5.6, 5.4, u) * scale;
+    const rad = (0.45 + 0.34 * Math.sin(u * Math.PI)) * scale;
+    const x = rand(-rad, rad);
+    const z = (rand(-rad, rad) * 0.7 + 0.45) * scale;
+    let col = mix([5, 12, 28], [32, 58, 96], rand(0.05, 0.7));
+    if (Math.random() < 0.14) col = mix(col, C.butterfly.mid, 0.5);
+    addPoint(cloud, x, y, z, 0, 0, 1, jitterColor(col, 5), rand(0.7, 1.25));
+  }
+  for (let k = 0; k < 24; k++) {
+    const a = rand(0, TAU), b = rand(0, Math.PI);
+    const r = Math.cbrt(rand()) * 0.9 * scale;
+    const x = Math.sin(b) * Math.cos(a) * r;
+    const y = (5.9 + Math.sin(b) * Math.sin(a) * 0.72) * scale;
+    const z = (Math.cos(b) * r * 0.8 + 0.35) * scale;
+    addPoint(cloud, x, y, z, 0, 0, 1, jitterColor(mix([8, 18, 40], [42, 80, 125], 0.5), 6), 0.95);
+  }
+  for (let side = -1; side <= 1; side += 2) {
+    for (let k = 0; k < 15; k++) {
+      const t = k / 14;
+      const x = side * (0.42 + t * 2.1 + Math.sin(t * Math.PI) * 0.45) * scale;
+      const y = (6.0 + t * 3.6) * scale;
+      const z = (Math.sin(t * Math.PI) * 0.45 + 0.25) * scale;
+      const col = mix(C.butterfly.deep, C.butterfly.cyan, t * t * 0.55);
+      addPoint(cloud, x, y, z, 0, 0, 1, jitterColor(col.map(v => v * 0.7 + 22), 5), rand(0.4, 0.8));
+    }
+  }
+  return finalizeCloud(cloud);
+}
+
+const PATH_A = [
+  [0.00, -40, -15, 22], [0.90, -52, 4, 24], [1.90, -64, 26, 22],
+  [3.20, -68, 40, 24], [4.60, -72, 46, 22], [5.80, -84, 56, 24],
+  [7.40, -96, 64, 24], [9.20, -88, 60, 24], [10.60, -70, 46, 22],
+  [12.00, -64, 34, 24], [13.30, -62, 14, 22], [14.25, -40, -17, 22],
+  [15.23, -38, -18, 22]
+];
+const PATH_B = [
+  [0.00, 34, 28, 18], [1.60, 54, 40, 20], [3.20, 66, 44, 22],
+  [4.70, 72, 50, 22], [5.90, 86, 58, 24], [7.50, 98, 66, 24],
+  [9.30, 90, 62, 24], [10.70, 74, 48, 22], [12.10, 66, 38, 22],
+  [13.50, 62, 30, 22], [15.23, 56, 26, 20]
+];
+
+function pathAt(path, t) {
+  let i = 0;
+  while (i < path.length - 2 && t > path[i + 1][0]) i++;
+  const a = path[i], b = path[i + 1];
+  const u = smooth(clamp((t - a[0]) / Math.max(0.0001, b[0] - a[0]), 0, 1));
+  return [lerp(a[1], b[1], u), lerp(a[2], b[2], u), lerp(a[3], b[3], u)];
+}
+
+function sceneAt(t) {
+  const C = CONFIG.cycle;
+  const grow = smooth(t / 1.4);
+  const fadeIn = smooth(t / 0.75);
+  let zoom = lerp(0.54, 1, grow);
+  let targetY = -3 + (1 - grow) * 9;
+  let fade = fadeIn;
+  let bouquetOn = true;
+
+  if (t >= 5.15 && t < 7.35) {
+    const u = easeInOut((t - 5.15) / 2.2);
+    zoom = lerp(1, closeupZoom, u);
+    targetY = lerp(-3, 32.0, u);
+  } else if (t >= 7.35 && t < 9.45) {
+    const u = (t - 7.35) / 2.1;
+    zoom = closeupZoom + 0.035 * Math.sin(u * Math.PI);
+    targetY = 32.0 + 1.0 * Math.sin(u * Math.PI);
+  } else if (t >= 9.45 && t < 12.65) {
+    const u = easeInOut((t - 9.45) / 3.2);
+    zoom = lerp(closeupZoom, 1, u);
+    targetY = lerp(32.0, -3, u);
+  } else if (t >= 12.65 && t < 14.12) {
+    zoom = 1 + 0.014 * Math.sin((t - 12.65) * 1.15);
+    targetY = -3;
+  }
+  if (t >= 14.12) bouquetOn = false;
+
+  return {
+    zoom, targetY, fade, bouquetOn, grow,
+    splatScale: 1 + Math.max(0, zoom - 1) * 0.24,
+    tiltX: 0.035 * Math.sin(t * TAU / C * 2 + 0.4),
+    swayX: Math.sin(t * TAU / C * 3) * W * 0.006
+  };
+}
+
+function packColor(r, g, b) {
+  r = r < 0 ? 0 : r > 255 ? 255 : r | 0;
+  g = g < 0 ? 0 : g > 255 ? 255 : g | 0;
+  b = b < 0 ? 0 : b > 255 ? 255 : b | 0;
+  return (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
+}
+
+function putPixel(x, y, z, col) {
+  if (x < 0 || x >= W || y < 0 || y >= H) return;
+  const idx = y * W + x;
+  if (z < zbuf[idx]) {
+    zbuf[idx] = z;
+    pix[idx] = col;
+  }
+}
+
+function drawSplat(sx, sy, z, r, g, b, size) {
+  const ix = Math.floor(sx + 0.5);
+  const iy = Math.floor(sy + 0.5);
+  const c0 = packColor(r, g, b);
+
+  if (size < 1.42) {
+    if (size < 0.88) {
+      if (ix >= 0 && ix < W && iy >= 0 && iy < H) {
+        const i = iy * W + ix;
+        if (z < zbuf[i]) { zbuf[i] = z; pix[i] = c0; }
+      }
+      return;
+    }
+    const x0 = Math.floor(sx), y0 = Math.floor(sy);
+    const c1 = packColor(r * 0.72, g * 0.72, b * 0.72);
+    const c3 = packColor(r * 0.5, g * 0.5, b * 0.5);
+    if (x0 >= 0 && y0 >= 0 && x0 + 1 < W && y0 + 1 < H) {
+      const i0 = y0 * W + x0;
+      const i1 = i0 + 1;
+      const i2 = i0 + W;
+      const i3 = i2 + 1;
+      if (z < zbuf[i0]) { zbuf[i0] = z; pix[i0] = c0; }
+      if (z < zbuf[i1]) { zbuf[i1] = z; pix[i1] = c1; }
+      if (z < zbuf[i2]) { zbuf[i2] = z; pix[i2] = c1; }
+      if (z < zbuf[i3]) { zbuf[i3] = z; pix[i3] = c3; }
+    } else {
+      putPixel(x0, y0, z, c0);
+      putPixel(x0 + 1, y0, z, c1);
+      putPixel(x0, y0 + 1, z, c1);
+      putPixel(x0 + 1, y0 + 1, z, c3);
+    }
+    return;
+  }
+
+  if (size < 1.95) {
+    const ce = packColor(r * 0.58, g * 0.58, b * 0.58);
+    const cc = packColor(r * 0.26, g * 0.26, b * 0.26);
+    if (ix > 0 && ix < W - 1 && iy > 0 && iy < H - 1) {
+      const r0 = (iy - 1) * W;
+      const r1 = iy * W;
+      const r2 = (iy + 1) * W;
+      const i0 = r0 + ix - 1, i1 = r0 + ix, i2 = r0 + ix + 1;
+      const i3 = r1 + ix - 1, i4 = r1 + ix, i5 = r1 + ix + 1;
+      const i6 = r2 + ix - 1, i7 = r2 + ix, i8 = r2 + ix + 1;
+      if (z < zbuf[i0]) { zbuf[i0] = z; pix[i0] = cc; }
+      if (z < zbuf[i1]) { zbuf[i1] = z; pix[i1] = ce; }
+      if (z < zbuf[i2]) { zbuf[i2] = z; pix[i2] = cc; }
+      if (z < zbuf[i3]) { zbuf[i3] = z; pix[i3] = ce; }
+      if (z < zbuf[i4]) { zbuf[i4] = z; pix[i4] = c0; }
+      if (z < zbuf[i5]) { zbuf[i5] = z; pix[i5] = ce; }
+      if (z < zbuf[i6]) { zbuf[i6] = z; pix[i6] = cc; }
+      if (z < zbuf[i7]) { zbuf[i7] = z; pix[i7] = ce; }
+      if (z < zbuf[i8]) { zbuf[i8] = z; pix[i8] = cc; }
+    } else {
+      putPixel(ix, iy, z, c0);
+      putPixel(ix - 1, iy, z, ce); putPixel(ix + 1, iy, z, ce);
+      putPixel(ix, iy - 1, z, ce); putPixel(ix, iy + 1, z, ce);
+      putPixel(ix - 1, iy - 1, z, cc); putPixel(ix + 1, iy - 1, z, cc);
+      putPixel(ix - 1, iy + 1, z, cc); putPixel(ix + 1, iy + 1, z, cc);
+    }
+    return;
+  }
+
+  // Titik besar saat close-up: blok 4x4.
+  const cb = packColor(r * 0.74, g * 0.74, b * 0.74);
+  const cd = packColor(r * 0.5, g * 0.5, b * 0.5);
+  const x0 = ix - 2, y0 = iy - 2;
+  if (size < 2.3) {
+    if (x0 >= 0 && y0 >= 0 && x0 + 3 < W && y0 + 3 < H) {
+      let row = y0 * W + x0;
+      for (let ry = 0; ry < 4; ry++) {
+        const cL = ry < 2 ? c0 : cb;
+        const cR = ry < 2 ? cb : cd;
+        if (z < zbuf[row]) { zbuf[row] = z; pix[row] = cL; }
+        if (z < zbuf[row + 1]) { zbuf[row + 1] = z; pix[row + 1] = cL; }
+        if (z < zbuf[row + 2]) { zbuf[row + 2] = z; pix[row + 2] = cR; }
+        if (z < zbuf[row + 3]) { zbuf[row + 3] = z; pix[row + 3] = cR; }
+        row += W;
+      }
+    } else {
+      for (let dy = 0; dy < 4; dy++) {
+        for (let dx = 0; dx < 4; dx++) {
+          const c = dy < 2 ? (dx < 2 ? c0 : cb) : (dx < 2 ? cb : cd);
+          putPixel(x0 + dx, y0 + dy, z, c);
+        }
+      }
+    }
+    return;
+  }
+
+  // Blok 5x5 lembut bergaya halftone untuk titik paling besar.
+  const ce5 = packColor(r * 0.34, g * 0.34, b * 0.34);
+  if (x0 >= 0 && y0 >= 0 && x0 + 4 < W && y0 + 4 < H) {
+    for (let dy = 0; dy < 5; dy++) {
+      const ady = dy < 2 ? 2 - dy : dy - 2;
+      let row = (y0 + dy) * W + x0;
+      for (let dx = 0; dx < 5; dx++) {
+        const adx = dx < 2 ? 2 - dx : dx - 2;
+        const m = adx + ady;
+        const c = m === 0 ? c0 : m === 1 ? cb : m === 2 ? cd : m === 3 ? ce5 : cd;
+        if (z < zbuf[row + dx]) { zbuf[row + dx] = z; pix[row + dx] = c; }
+      }
+    }
+  } else {
+    for (let dy = 0; dy < 5; dy++) {
+      for (let dx = 0; dx < 5; dx++) {
+        const adx = dx < 2 ? 2 - dx : dx - 2;
+        const ady = dy < 2 ? 2 - dy : dy - 2;
+        const m = adx + ady;
+        const c = m === 0 ? c0 : m === 1 ? cb : m === 2 ? cd : m === 3 ? ce5 : cd;
+        putPixel(x0 + dx, y0 + dy, z, c);
+      }
+    }
+  }
+}
+
+function renderBouquet(sc, rotY) {
+  const X = bouquet.x, Y = bouquet.y, Z = bouquet.z;
+  const NX = bouquet.nx, NY = bouquet.ny, NZ = bouquet.nz;
+  const R = bouquet.r, G = bouquet.g, B = bouquet.b, S = bouquet.s;
+  const n = bouquet.n;
+  const ca = Math.cos(rotY), sa = Math.sin(rotY);
+  const ct = Math.cos(sc.tiltX), st = Math.sin(sc.tiltX);
+  const dist = CONFIG.cameraDistance;
+  const K = baseK * sc.zoom;
+  const ox = cx + sc.swayX;
+  const oy = cy + (1 - sc.grow) * H * 0.025;
+  const fade = sc.fade;
+  const LX = -0.34, LY = 0.38, LZ = 0.86;
+
+  for (let i = 0; i < n; i++) {
+    const x = X[i], y = Y[i], z = Z[i];
+    const x1 = x * ca + z * sa;
+    const z1 = -x * sa + z * ca;
+    const y2 = y * ct - z1 * st;
+    const z2 = y * st + z1 * ct;
+    const depth = dist - z2;
+    if (depth < 40) continue;
+    const persp = dist / depth;
+    const sx = ox + x1 * K * persp;
+    const sy = oy - (y2 - sc.targetY) * K * persp;
+    if (sx < -6 || sx > W + 6 || sy < -6 || sy > H + 6) continue;
+
+    const nx = NX[i], ny = NY[i], nz = NZ[i];
+    const nx1 = nx * ca + nz * sa;
+    const nz1 = -nx * sa + nz * ca;
+    const ny2 = ny * ct - nz1 * st;
+    const nz2 = ny * st + nz1 * ct;
+    const nl = nx1 * LX + ny2 * LY + nz2 * LZ;
+    let shade = 0.6 + 0.46 * (nl > 0 ? nl : 0) + 0.12 * (nl < 0 ? -nl : 0);
+    shade *= fade;
+    let ps = S[i] * sc.splatScale;
+    if (ps > 2.62) ps = 2.62;
+    drawSplat(sx, sy, depth, R[i] * shade, G[i] * shade, B[i] * shade, ps);
+  }
+}
+
+function renderMotes(sc, rotY, t) {
+  const X = motes.x, Y = motes.y, Z = motes.z;
+  const R = motes.r, G = motes.g, B = motes.b, S = motes.s;
+  const n = motes.n;
+  const a = rotY * 0.35 + t * 0.04;
+  const ca = Math.cos(a), sa = Math.sin(a);
+  const dist = CONFIG.cameraDistance;
+  const K = baseK * sc.zoom;
+  const fade = sc.fade * 0.9;
+  for (let i = 0; i < n; i++) {
+    const x1 = X[i] * ca + Z[i] * sa;
+    const z1 = -X[i] * sa + Z[i] * ca;
+    const y = Y[i] + Math.sin(t * 0.6 + i * 1.7) * 1.6;
+    const depth = dist - z1;
+    const persp = dist / depth;
+    const sx = cx + x1 * K * persp;
+    const sy = cy - (y - sc.targetY) * K * persp;
+    drawSplat(sx, sy, depth, R[i] * fade, G[i] * fade, B[i] * fade, S[i]);
+  }
+}
+
+function renderButterfly(cloud, t, phase, path, sc, scale, brightness) {
+  const p = pathAt(path, t);
+  const wx = p[0] + 2.3 * Math.sin(t * 5.7 + phase * 1.9);
+  const wy = p[1] + 1.7 * Math.sin(t * 7.3 + phase * 0.8);
+  const wz = p[2] + 1.5 * Math.sin(t * 4.1 + phase * 1.3);
+
+  const flap = 0.18 + 0.95 * (0.5 + 0.5 * Math.sin(t * 13.5 + phase * 2.6));
+  const cf = Math.cos(flap), sf = Math.sin(flap);
+  const yaw = 0.42 * Math.sin(t * 0.58 + phase);
+  const pitch = 0.17 * Math.sin(t * 0.72 + phase * 0.6 + 0.8);
+  const roll = 0.30 * Math.sin(t * 0.66 + phase * 1.4) + 0.10;
+  const cyw = Math.cos(yaw), syw = Math.sin(yaw);
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const cr = Math.cos(roll), sr = Math.sin(roll);
+
+  const X = cloud.x, Y = cloud.y, Z = cloud.z;
+  const R = cloud.r, G = cloud.g, B = cloud.b, S = cloud.s;
+  const n = cloud.n;
+  const dist = CONFIG.cameraDistance;
+  const K = baseK * sc.zoom;
+  const br = brightness * (sc.bouquetOn ? 0.98 + 0.04 * sc.fade : 1.05);
+
+  for (let i = 0; i < n; i++) {
+    const lx = X[i], ly = Y[i], lz = Z[i];
+    const alx = lx < 0 ? -lx : lx;
+    const fx = (lx < 0 ? -1 : 1) * alx * cf * scale;
+    const fz = (lz + alx * sf * 0.92 + 0.08 * scale) * scale;
+    const fy = ly * scale;
+    // yaw (sumbu Y)
+    const x1 = fx * cyw + fz * syw;
+    const z1 = -fx * syw + fz * cyw;
+    // pitch (sumbu X)
+    const y2 = fy * cp - z1 * sp;
+    const z2 = fy * sp + z1 * cp;
+    // roll (sumbu Z)
+    const x3 = x1 * cr - y2 * sr + wx;
+    const y3 = x1 * sr + y2 * cr + wy;
+    const z3 = z2 + wz;
+    const depth = dist - z3;
+    const persp = dist / depth;
+    const sx = cx + sc.swayX + x3 * K * persp;
+    const sy = cy - (y3 - sc.targetY) * K * persp;
+    if (sx < -8 || sx > W + 8 || sy < -8 || sy > H + 8) continue;
+    drawSplat(sx, sy, depth, R[i] * br, G[i] * br, B[i] * br, S[i] + 0.22);
+  }
+}
+
+function drawScene(t, rotOverride) {
+  pix.fill(0xff000000);
+  zbuf.fill(1e9);
+  const sc = sceneAt(t);
+  const rot = rotOverride === undefined
+    ? CONFIG.baseRotation + TAU * (t / CONFIG.cycle) + 0.05 * Math.sin(TAU * 2 * t / CONFIG.cycle)
+    : rotOverride;
+  if (sc.bouquetOn) {
+    renderBouquet(sc, rot);
+    renderMotes(sc, rot, t);
+  }
+  renderButterfly(butterflies[0], t, 0.45, PATH_A, sc, 0.86, 1.14);
+  if (t < 14.08) renderButterfly(butterflies[1], t, 2.15, PATH_B, sc, 0.72, 1.02);
+  ctx.putImageData(img, 0, 0);
+}
+
+buildBouquet();
+finalizeCloud(bouquet);
+addMotes();
+finalizeCloud(motes);
+butterflies.push(buildButterfly(1));
+butterflies.push(buildButterfly(1));
+
+resize();
+
+let rafId = 0;
+let origin = 0;
+let paused = false;
+function loop(now) {
+  if (paused) return;
+  if (!origin) origin = now;
+  const t = (((now - origin) / 1000) + CONFIG.startOffset) % CONFIG.cycle;
+  drawScene(t);
+  rafId = requestAnimationFrame(loop);
+}
+
+window.__freeze = (t, rot) => {
+  paused = true;
+  cancelAnimationFrame(rafId);
+  drawScene(t, rot);
+};
+window.__stats = () => ({ bouquet: bouquet.n, butterflies: butterflies.map(b => b.n), motes: motes.n, W, H, baseK, closeupZoom });
+
+if (reduced) {
+  window.addEventListener('resize', () => drawScene(4.25), { passive: true });
+  drawScene(4.25);
+} else {
+  window.addEventListener('resize', () => {}, { passive: true });
+  rafId = requestAnimationFrame(loop);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (reduced) return;
+  if (document.hidden) {
+    cancelAnimationFrame(rafId);
+  } else {
+    origin = 0;
+    rafId = requestAnimationFrame(loop);
+  }
+});
+
+})();
+</script>
+</body>
+</html>
