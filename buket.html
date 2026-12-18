@@ -205,7 +205,7 @@ function resize() {
   cy = H * 0.535;
   targetH = Math.min(H * CONFIG.fitHeight, W * CONFIG.fitWidth);
   baseK = targetH / 112;
-  closeupZoom = clamp(H / (46.0 * baseK), 2.55, 4.1);
+  closeupZoom = clamp(Math.min(H / (38 * baseK), W / (29 * baseK)), 2.7, 4.8);
 }
 
 window.addEventListener('resize', resize, { passive: true });
